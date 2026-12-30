@@ -1,0 +1,61 @@
+#include "driver/mcpwm_prelude.h"
+
+static const int PIN_HIN = 25;
+static const int PIN_LIN = 26;
+static const uint32_t FREQ_HZ = 40000;          // 40 kHz center
+static const uint32_t RESOLUTION_HZ = 80000000; // 12.5 ns tick
+static const uint32_t DEAD_TIME_NS = 200;       // ~200 ns dead time per proposal
+
+void setup() {
+  mcpwm_timer_handle_t timer = nullptr;
+  mcpwm_timer_config_t timer_cfg = {
+      .group_id = 0,
+      .clk_src = MCPWM_TIMER_CLK_SRC_DEFAULT,
+      .resolution_hz = RESOLUTION_HZ,
+      .count_mode = MCPWM_TIMER_COUNT_MODE_UP,
+      .period_ticks = RESOLUTION_HZ / FREQ_HZ, // 2000 ticks -> 40 kHz
+  };
+  mcpwm_new_timer(&timer_cfg, &timer);
+
+  mcpwm_oper_handle_t oper = nullptr;
+  mcpwm_operator_config_t oper_cfg = {.group_id = 0};
+  mcpwm_new_operator(&oper_cfg, &oper);
+  mcpwm_operator_connect_timer(oper, timer);
+
+  mcpwm_cmpr_handle_t cmp = nullptr;
+  mcpwm_comparator_config_t cmp_cfg = {.flags = {.update_cmp_on_tez = true}};
+  mcpwm_new_comparator(oper, &cmp_cfg, &cmp);
+  mcpwm_comparator_set_compare_value(cmp, (RESOLUTION_HZ / FREQ_HZ) / 2); // ~50% base
+
+  mcpwm_gen_handle_t gen_h = nullptr;
+  mcpwm_gen_handle_t gen_l = nullptr;
+  mcpwm_generator_config_t gen_h_cfg = {.gen_gpio_num = PIN_HIN};
+  mcpwm_generator_config_t gen_l_cfg = {.gen_gpio_num = PIN_LIN};
+  mcpwm_new_generator(oper, &gen_h_cfg, &gen_h);
+  mcpwm_new_generator(oper, &gen_l_cfg, &gen_l);
+
+  mcpwm_gen_timer_event_action_t act_on_zero = {
+      .direction = MCPWM_TIMER_DIRECTION_UP,
+      .event = MCPWM_TIMER_EVENT_EMPTY,
+      .action = MCPWM_GEN_ACTION_HIGH,
+  };
+  mcpwm_gen_compare_event_action_t act_on_cmp = {
+      .direction = MCPWM_TIMER_DIRECTION_UP,
+      .event = MCPWM_TIMER_EVENT_CMP,
+      .action = MCPWM_GEN_ACTION_LOW,
+  };
+  mcpwm_generator_set_actions_on_timer_event(gen_h, act_on_zero, MCPWM_GEN_TIMER_EVENT_ACTION_END());
+  mcpwm_generator_set_actions_on_compare_event(gen_h, act_on_cmp, MCPWM_GEN_COMPARE_EVENT_ACTION_END());
+
+  // Complementary dead-time pairs (active-high HIN, inverted LIN with dead time)
+  uint32_t dt_ticks = (RESOLUTION_HZ / 1000000ULL) * DEAD_TIME_NS / 1000ULL;
+  mcpwm_dead_time_config_t dt_h = {.posedge_delay_ticks = dt_ticks, .negedge_delay_ticks = 0};
+  mcpwm_dead_time_config_t dt_l = {.posedge_delay_ticks = 0, .negedge_delay_ticks = dt_ticks, .flags = {.invert_output = true}};
+  mcpwm_generator_set_dead_time(gen_h, gen_h, &dt_h);
+  mcpwm_generator_set_dead_time(gen_l, gen_h, &dt_l);
+
+  mcpwm_timer_enable(timer);
+  mcpwm_timer_start_stop(timer, MCPWM_TIMER_START_NO_STOP);
+}
+
+void loop() {}
